@@ -1,0 +1,435 @@
+/// Zero-allocation `@budget(max_heap_allocs: 0)` proofs, `std.Tape` round-trip
+/// property tests, and zero-trap fuzz suites for `ryu`.
+namespace ryu
+
+// ---------------------------------------------------------------------------
+// 1. `@budget(max_heap_allocs: 0)` Zero-Allocation Proofs
+// ---------------------------------------------------------------------------
+
+@budget(max_heap_allocs: 0)
+priv fn proof_zero_alloc_f64_pretty_and_raw() -> u64 fails { FormatError } {
+    let buf: [u8; 24] = [0u8; 24]
+    let vals: [u64; 10] = [
+        0x0000_0000_0000_0000u64, // 0.0
+        0x8000_0000_0000_0000u64, // -0.0
+        0x0000_0000_0000_0001u64, // 5e-324 (min subnormal)
+        0x8010_0000_0000_0000u64, // -2.2250738585072014e-308 (24 bytes!)
+        0x3FD3_3333_3333_3333u64, // 0.3
+        0x4009_21FB_5444_2D18u64, // pi
+        0x7FEF_FFFF_FFFF_FFFFu64, // max finite
+        0x7FF0_0000_0000_0000u64, // inf
+        0xFFF0_0000_0000_0000u64, // -inf
+        0x7FF8_0000_0000_0000u64, // NaN
+    ]
+    let total: u64 = 0u64
+    let i: u64 = 0u64
+    while i < 10u64 {
+        let bits: u64 = vals[i]
+        let f: f64 = std.f64.from_bits(bits)
+        let n1: u64 = format_f64_into(f, mut buf)?
+        let n2: u64 = format_f64_bits_into(bits, mut buf)?
+        let n3: u64 = format_f64_raw_into(f, mut buf)?
+        assert n1 == n2 && n1 <= MAX_F64_LEN && n3 <= MAX_F64_LEN
+        if (bits & 0x7FF0_0000_0000_0000u64) != 0x7FF0_0000_0000_0000u64 {
+            let n4: u64 = format_f64_finite_into(f, mut buf)?
+            let n5: u64 = format_f64_bits_finite_into(bits, mut buf)?
+            assert n4 == n1 && n5 == n1
+        }
+        total += n1 + n3
+        i += 1u64
+    }
+    total
+}
+
+@budget(max_heap_allocs: 0)
+priv fn proof_zero_alloc_f32_pretty_and_raw() -> u64 fails { FormatError } {
+    let buf: [u8; 16] = [0u8; 16]
+    let vals: [u32; 10] = [
+        0x0000_0000u32, // 0.0
+        0x8000_0000u32, // -0.0
+        0x0000_0001u32, // 1e-45
+        0x8080_0000u32, // -1.1754944e-38
+        0x3E99_999Au32, // 0.3
+        0x4049_0FDBu32, // pi
+        0x7F7F_FFFFu32, // max finite
+        0x7F80_0000u32, // inf
+        0xFF80_0000u32, // -inf
+        0x7FC0_0000u32, // NaN
+    ]
+    let total: u64 = 0u64
+    let i: u64 = 0u64
+    while i < 10u64 {
+        let bits: u32 = vals[i]
+        let f: f32 = std.f32.from_bits(bits)
+        let n1: u64 = format_f32_into(f, mut buf)?
+        let n2: u64 = format_f32_bits_into(bits, mut buf)?
+        let n3: u64 = format_f32_raw_into(f, mut buf)?
+        assert n1 == n2 && n1 <= MAX_F32_LEN && n3 <= MAX_F32_LEN
+        if (bits & 0x7F80_0000u32) != 0x7F80_0000u32 {
+            let n4: u64 = format_f32_finite_into(f, mut buf)?
+            let n5: u64 = format_f32_bits_finite_into(bits, mut buf)?
+            assert n4 == n1 && n5 == n1
+        }
+        total += n1 + n3
+        i += 1u64
+    }
+    total
+}
+
+@budget(max_heap_allocs: 0)
+priv fn proof_zero_alloc_buffer_and_parse_roundtrip() -> u64 fails { ParseError } {
+    let b: Buffer = Buffer.new()
+    let f64_bits: [u64; 5] = [
+        0x8010_0000_0000_0000u64, // -2.2250738585072014e-308 (24 bytes)
+        0x4009_21FB_5444_2D18u64, // 3.141592653589793
+        0x7FEF_FFFF_FFFF_FFFFu64, // 1.7976931348623157e308
+        0x0000_0000_0000_0001u64, // 5e-324
+        0xBF93_74BC_6A7E_F9DBu64, // -0.019
+    ]
+    let total: u64 = 0u64
+    let i: u64 = 0u64
+    while i < 5u64 {
+        let bits: u64 = f64_bits[i]
+        let n: u64 = b.format_f64_bits(bits)
+        let back: f64 = s2d(b.as_bytes())?
+        assert std.f64.to_bits(back) == bits
+        total += n
+        i += 1u64
+    }
+
+    let f32_bits: [u32; 4] = [
+        0x4049_0FDBu32,
+        0x7F7F_FFFFu32,
+        0x0000_0001u32,
+        0xBE99_999Au32,
+    ]
+    let j: u64 = 0u64
+    while j < 4u64 {
+        let bits32: u32 = f32_bits[j]
+        let n: u64 = b.format_f32_bits(bits32)
+        let back32: f32 = s2f(b.as_bytes())?
+        assert std.f32.to_bits(back32) == bits32
+        total += n
+        j += 1u64
+    }
+    total
+}
+
+test "budget_zero_alloc_f64_pretty_and_raw" {
+    assert proof_zero_alloc_f64_pretty_and_raw()? > 0u64
+}
+
+test "budget_zero_alloc_f32_pretty_and_raw" {
+    assert proof_zero_alloc_f32_pretty_and_raw()? > 0u64
+}
+
+test "budget_zero_alloc_buffer_and_parse_roundtrip" {
+    assert proof_zero_alloc_buffer_and_parse_roundtrip()? > 0u64
+}
+
+// ---------------------------------------------------------------------------
+// 2. `std.Tape` Property & Zero-Trap Fuzz Tests
+// ---------------------------------------------------------------------------
+
+priv fn is_valid_ryu_ascii(slice: [u8]) -> bool {
+    let i: u64 = 0u64
+    let n: u64 = slice.len()
+    if n == 0u64 {
+        return false
+    }
+    while i < n {
+        let c: u8 = slice[i]
+        let ok: bool = (c >= 0x30u8 && c <= 0x39u8)
+            || c == 0x2Du8 // '-'
+            || c == 0x2Eu8 // '.'
+            || c == 0x65u8 // 'e'
+            || c == 0x4Eu8 // 'N'
+            || c == 0x61u8 // 'a'
+            || c == 0x69u8 // 'i'
+            || c == 0x6Eu8 // 'n'
+            || c == 0x66u8 // 'f'
+        if !ok {
+            return false
+        }
+        i += 1u64
+    }
+    true
+}
+
+test "property_f64_arbitrary_bits_roundtrip_and_zero_traps" (seed: u64, mut t: std.Tape) {
+    let _ = seed
+    let b: Buffer = Buffer.new()
+    let raw_buf: [u8; 24] = [0u8; 24]
+    let k: u64 = 0u64
+    while k < 32u64 {
+        let bits: u64 = t.pick_any()
+        let f: f64 = std.f64.from_bits(bits)
+        let n: u64 = b.format_f64(f)
+        assert n >= 3u64 && n <= MAX_F64_LEN
+        assert is_valid_ryu_ascii(b.as_bytes())
+
+        let rn: u64 = format_f64_raw_into(f, mut raw_buf)?
+        assert rn >= 3u64 && rn <= MAX_F64_LEN
+        assert is_valid_ryu_ascii(raw_buf[0u64..rn])
+
+        if (bits & 0x7FF0_0000_0000_0000u64) == 0x7FF0_0000_0000_0000u64 {
+            // Non-finite: check exact string AND verify `format_f64_finite` never traps
+            if (bits & 0x000F_FFFF_FFFF_FFFFu64) != 0u64 {
+                assert std.bytes.eq(b.as_bytes(), "NaN")
+                assert std.bytes.eq(raw_buf[0u64..rn], "NaN")
+            } else if (bits & 0x8000_0000_0000_0000u64) != 0u64 {
+                assert std.bytes.eq(b.as_bytes(), "-inf")
+                assert std.bytes.eq(raw_buf[0u64..rn], "-inf")
+            } else {
+                assert std.bytes.eq(b.as_bytes(), "inf")
+                assert std.bytes.eq(raw_buf[0u64..rn], "inf")
+            }
+            let nf: u64 = b.format_f64_finite(f)
+            assert nf >= 1u64 && nf <= MAX_F64_LEN
+        } else {
+            // Finite: MUST round-trip bit-identically via both `std.num.parse_f64_bytes` and `s2d`!
+            let parsed_std: f64 = std.num.parse_f64_bytes(b.as_bytes())?
+            assert std.f64.to_bits(parsed_std) == bits
+            let parsed_ryu: f64 = s2d(b.as_bytes())?
+            assert std.f64.to_bits(parsed_ryu) == bits
+            let parsed_raw: f64 = s2d(raw_buf[0u64..rn])?
+            assert std.f64.to_bits(parsed_raw) == bits
+        }
+        k += 1u64
+    }
+}
+
+test "property_f32_arbitrary_bits_roundtrip_and_zero_traps" (seed: u64, mut t: std.Tape) {
+    let _ = seed
+    let b: Buffer = Buffer.new()
+    let raw_buf: [u8; 16] = [0u8; 16]
+    let k: u64 = 0u64
+    while k < 32u64 {
+        let bits: u32 = t.pick_any().to_u32()
+        let f: f32 = std.f32.from_bits(bits)
+        let n: u64 = b.format_f32(f)
+        assert n >= 3u64 && n <= MAX_F32_LEN
+        assert is_valid_ryu_ascii(b.as_bytes())
+
+        let rn: u64 = format_f32_raw_into(f, mut raw_buf)?
+        assert rn >= 3u64 && rn <= MAX_F32_LEN
+        assert is_valid_ryu_ascii(raw_buf[0u64..rn])
+
+        if (bits & 0x7F80_0000u32) == 0x7F80_0000u32 {
+            if (bits & 0x007F_FFFFu32) != 0u32 {
+                assert std.bytes.eq(b.as_bytes(), "NaN")
+                assert std.bytes.eq(raw_buf[0u64..rn], "NaN")
+            } else if (bits & 0x8000_0000u32) != 0u32 {
+                assert std.bytes.eq(b.as_bytes(), "-inf")
+                assert std.bytes.eq(raw_buf[0u64..rn], "-inf")
+            } else {
+                assert std.bytes.eq(b.as_bytes(), "inf")
+                assert std.bytes.eq(raw_buf[0u64..rn], "inf")
+            }
+            let nf: u64 = b.format_f32_finite(f)
+            assert nf >= 1u64 && nf <= MAX_F32_LEN
+        } else {
+            let parsed_std: f32 = std.num.parse_f32_bytes(b.as_bytes())?
+            assert std.f32.to_bits(parsed_std) == bits
+            let parsed_raw: f32 = s2f(raw_buf[0u64..rn])?
+            assert std.f32.to_bits(parsed_raw) == bits
+            let r_pretty: Result<f32, ParseError> = try s2f(b.as_bytes())
+            match r_pretty {
+                .Ok(parsed_ryu) => assert std.f32.to_bits(parsed_ryu) == bits,
+                .Err(.InputTooLong) => assert n >= 10u64,
+                .Err(_) => assert false,
+            }
+        }
+        k += 1u64
+    }
+}
+
+test "property_f64_targeted_exponents_subnormals_and_boundaries" (seed: u64, mut t: std.Tape) {
+    let _ = seed
+    let b: Buffer = Buffer.new()
+    let k: u64 = 0u64
+    while k < 24u64 {
+        let sign: u64 = t.pick(2u64) << 63u64
+        let mode: u64 = t.pick(5u64)
+        let exp: u64 = if mode == 0u64 {
+            0u64 // subnormal / zero
+        } else if mode == 1u64 {
+            1u64 // min normal
+        } else if mode == 2u64 {
+            2046u64 // max finite exponent
+        } else if mode == 3u64 {
+            // Near decimal pretty boundaries (10^-5..10^16 -> biased exp ~1005..1080)
+            1000u64 + t.pick(85u64)
+        } else {
+            t.pick(2047u64)
+        }
+        let m_mode: u64 = t.pick(4u64)
+        let mant: u64 = if m_mode == 0u64 {
+            0u64
+        } else if m_mode == 1u64 {
+            1u64
+        } else if m_mode == 2u64 {
+            0x000F_FFFF_FFFF_FFFFu64
+        } else {
+            t.pick_any() & 0x000F_FFFF_FFFF_FFFFu64
+        }
+        let bits: u64 = sign | (exp << 52u64) | mant
+        let n: u64 = b.format_f64_bits(bits)
+        assert n >= 3u64 && n <= MAX_F64_LEN
+        let back: f64 = s2d(b.as_bytes())?
+        assert std.f64.to_bits(back) == bits
+        let back_std: f64 = std.num.parse_f64_bytes(b.as_bytes())?
+        assert std.f64.to_bits(back_std) == bits
+        k += 1u64
+    }
+}
+
+test "property_f32_targeted_exponents_subnormals_and_boundaries" (seed: u64, mut t: std.Tape) {
+    let _ = seed
+    let b: Buffer = Buffer.new()
+    let k: u64 = 0u64
+    while k < 24u64 {
+        let sign: u32 = t.pick(2u64).to_u32() << 31u32
+        let mode: u64 = t.pick(5u64)
+        let exp: u32 = if mode == 0u64 {
+            0u32
+        } else if mode == 1u64 {
+            1u32
+        } else if mode == 2u64 {
+            254u32
+        } else if mode == 3u64 {
+            (105u64 + t.pick(70u64)).to_u32()
+        } else {
+            t.pick(255u64).to_u32()
+        }
+        let m_mode: u64 = t.pick(4u64)
+        let mant: u32 = if m_mode == 0u64 {
+            0u32
+        } else if m_mode == 1u64 {
+            1u32
+        } else if m_mode == 2u64 {
+            0x007F_FFFFu32
+        } else {
+            t.pick_any().to_u32() & 0x007F_FFFFu32
+        }
+        let bits: u32 = sign | (exp << 23u32) | mant
+        let n: u64 = b.format_f32_bits(bits)
+        assert n >= 3u64 && n <= MAX_F32_LEN
+        let back_std: f32 = std.num.parse_f32_bytes(b.as_bytes())?
+        assert std.f32.to_bits(back_std) == bits
+        let raw_buf: [u8; 16] = [0u8; 16]
+        let rn: u64 = format_f32_raw_into(std.f32.from_bits(bits), mut raw_buf)?
+        let back_raw: f32 = s2f(raw_buf[0u64..rn])?
+        assert std.f32.to_bits(back_raw) == bits
+        k += 1u64
+    }
+}
+
+test "fuzz_s2d_and_s2f_arbitrary_bytes_zero_traps" (seed: u64, mut t: std.Tape) {
+    let _ = seed
+    let alphabet: [u8; 20] = [
+        0x30u8, 0x31u8, 0x32u8, 0x35u8, 0x39u8, 0x2Du8, 0x2Bu8, 0x2Eu8,
+        0x65u8, 0x45u8, 0x20u8, 0x78u8, 0x4Eu8, 0x69u8, 0x00u8, 0x2Fu8,
+        0x3Au8, 0x7Fu8, 0x80u8, 0xFFu8,
+    ]
+    let len: u64 = t.pick(28u64)
+    let raw: Vec<u8> = Vec.with_capacity(len)
+    let i: u64 = 0u64
+    while i < len {
+        let c: u8 = if t.pick(4u64) == 0u64 {
+            t.pick(256u64).to_u8()
+        } else {
+            alphabet[t.pick(20u64)]
+        }
+        raw.push(c)
+        i += 1u64
+    }
+    let sl: [u8] = raw.view_of()
+    let r64: Result<f64, ParseError> = try s2d(sl)
+    if r64 is .Ok(v) {
+        let b: Buffer = Buffer.new()
+        let n: u64 = b.format_f64(v)
+        assert n >= 3u64 && n <= MAX_F64_LEN
+    }
+    let r32: Result<f32, ParseError> = try s2f(sl)
+    if r32 is .Ok(v) {
+        let b: Buffer = Buffer.new()
+        let n: u64 = b.format_f32(v)
+        assert n >= 3u64 && n <= MAX_F32_LEN
+    }
+    assert sl.len() == len
+}
+
+priv fn format_mantissa_exp_f64(sign: bool, m: u64, e: i32, mut out: [u8]) -> u64 {
+    let pos: u64 = 0u64
+    if sign {
+        out[0u64] = 0x2Du8
+        pos = 1u64
+    }
+    let dlen: u64 = decimal_length17(m).to_u64()
+    write_mantissa_long(m, mut out, pos + dlen)
+    pos += dlen
+    out[pos] = 0x65u8
+    pos += 1u64
+    pos + write_exponent3(e, mut out, pos)
+}
+
+priv fn format_mantissa_exp_f32(sign: bool, m: u32, e: i32, mut out: [u8]) -> u64 {
+    let pos: u64 = 0u64
+    if sign {
+        out[0u64] = 0x2Du8
+        pos = 1u64
+    }
+    let dlen: u64 = decimal_length9(m).to_u64()
+    write_mantissa(m, mut out, pos + dlen)
+    pos += dlen
+    out[pos] = 0x65u8
+    pos += 1u64
+    pos + write_exponent2(e, mut out, pos)
+}
+
+test "property_shortest_decimal_minimality_f64_and_f32" (seed: u64, mut t: std.Tape) {
+    let _ = seed
+    let buf: [u8; 32] = [0u8; 32]
+    let k: u64 = 0u64
+    while k < 16u64 {
+        // Test f64 minimality
+        let bits64: u64 = t.pick_any()
+        let exp64: u32 = ((bits64 >> 52u64) & 0x7FFu64).to_u32()
+        let mant64: u64 = bits64 & 0x000F_FFFF_FFFF_FFFFu64
+        if exp64 < 0x7FFu32 && (exp64 != 0u32 || mant64 != 0u64) {
+            let sign64: bool = (bits64 >> 63u64) != 0u64
+            let d: FloatingDecimal64 = d2d(mant64, exp64)
+            let n0: u64 = format_mantissa_exp_f64(sign64, d.mantissa, d.exponent, mut buf)
+            assert std.f64.to_bits(s2d(buf[0u64..n0])?) == bits64
+            if d.mantissa >= 10u64 {
+                let lo: u64 = d.mantissa / 10u64
+                let hi: u64 = lo + 1u64
+                let n_lo: u64 = format_mantissa_exp_f64(sign64, lo, d.exponent + 1i32, mut buf)
+                assert std.f64.to_bits(s2d(buf[0u64..n_lo])?) != bits64
+                let n_hi: u64 = format_mantissa_exp_f64(sign64, hi, d.exponent + 1i32, mut buf)
+                assert std.f64.to_bits(s2d(buf[0u64..n_hi])?) != bits64
+            }
+        }
+        // Test f32 minimality
+        let bits32: u32 = t.pick_any().to_u32()
+        let exp32: u32 = (bits32 >> 23u32) & 0xFFu32
+        let mant32: u32 = bits32 & 0x007F_FFFFu32
+        if exp32 < 0xFFu32 && (exp32 != 0u32 || mant32 != 0u32) {
+            let sign32: bool = (bits32 >> 31u32) != 0u32
+            let d32: FloatingDecimal32 = f2d(mant32, exp32)
+            let m0: u64 = format_mantissa_exp_f32(sign32, d32.mantissa, d32.exponent, mut buf)
+            assert std.f32.to_bits(s2f(buf[0u64..m0])?) == bits32
+            if d32.mantissa >= 10u32 {
+                let lo32: u32 = d32.mantissa / 10u32
+                let hi32: u32 = lo32 + 1u32
+                let m_lo: u64 = format_mantissa_exp_f32(sign32, lo32, d32.exponent + 1i32, mut buf)
+                assert std.f32.to_bits(s2f(buf[0u64..m_lo])?) != bits32
+                let m_hi: u64 = format_mantissa_exp_f32(sign32, hi32, d32.exponent + 1i32, mut buf)
+                assert std.f32.to_bits(s2f(buf[0u64..m_hi])?) != bits32
+            }
+        }
+        k += 1u64
+    }
+    assert k == 16u64
+}

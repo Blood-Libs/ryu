@@ -1,0 +1,229 @@
+/// Shared IEEE-754 constants, error types, `FloatingDecimal64` /
+/// `FloatingDecimal32` representations, digit-length helpers, bit-width
+/// approximations, and the 200-byte `DIGIT_TABLE` two-digit LUT for `ryu`.
+namespace ryu
+
+// ---------------------------------------------------------------------------
+// Buffer & Output Length Constants
+// ---------------------------------------------------------------------------
+
+/// Maximum byte length written by `format_f64_into` / `format_f64_finite_into`
+/// (`24` bytes, e.g. `"-2.2250738585072014e-308"`).
+pub const MAX_F64_LEN: u64 = 24u64
+
+/// Maximum byte length written by `format_f32_into` / `format_f32_finite_into`
+/// (`16` bytes, e.g. `"-0.0000012345679"` or `"-1.1754944e-38"`).
+pub const MAX_F32_LEN: u64 = 16u64
+
+/// Inline stack buffer capacity of [[Buffer]] (`24` bytes).
+pub const BUFFER_SIZE: u64 = 24u64
+
+// ---------------------------------------------------------------------------
+// IEEE-754 Layout Constants
+// ---------------------------------------------------------------------------
+
+/// Number of explicit mantissa bits in IEEE-754 binary64 (`52`).
+pub const DOUBLE_MANTISSA_BITS: u32 = 52u32
+
+/// Number of exponent bits in IEEE-754 binary64 (`11`).
+pub const DOUBLE_EXPONENT_BITS: u32 = 11u32
+
+/// Exponent bias in IEEE-754 binary64 (`1023`).
+pub const DOUBLE_BIAS: i32 = 1023i32
+
+/// Inverse power-of-5 table bitcount for binary64 (`125`).
+pub const DOUBLE_POW5_INV_BITCOUNT: i32 = 125i32
+
+/// Forward power-of-5 table bitcount for binary64 (`125`).
+pub const DOUBLE_POW5_BITCOUNT: i32 = 125i32
+
+/// Number of explicit mantissa bits in IEEE-754 binary32 (`23`).
+pub const FLOAT_MANTISSA_BITS: u32 = 23u32
+
+/// Number of exponent bits in IEEE-754 binary32 (`8`).
+pub const FLOAT_EXPONENT_BITS: u32 = 8u32
+
+/// Exponent bias in IEEE-754 binary32 (`127`).
+pub const FLOAT_BIAS: i32 = 127i32
+
+/// Inverse power-of-5 table bitcount for binary32 (`61`).
+pub const FLOAT_POW5_INV_BITCOUNT: i32 = 61i32
+
+/// Forward power-of-5 table bitcount for binary32 (`61`).
+pub const FLOAT_POW5_BITCOUNT: i32 = 61i32
+
+// ---------------------------------------------------------------------------
+// Zero-Alloc Error Types
+// ---------------------------------------------------------------------------
+
+/// Error returned when a destination slice passed to `format_*_into` is too
+/// small to hold the formatted output.
+@derive(Copy, Eq, Hash, Show)
+pub struct FormatError {
+    pub needed: u64
+    pub available: u64
+}
+
+/// Construct a [[FormatError]].
+@inline(always)
+pub fn FormatError.new(needed: u64, available: u64) -> FormatError {
+    FormatError { needed: needed, available: available }
+}
+
+/// Human-readable description of a [[FormatError]].
+pub fn FormatError.to_str(err: FormatError) -> str {
+    "ryu buffer too small: needed ${err.needed} bytes, available ${err.available}"
+}
+
+/// Error returned by Ryū decimal-to-float parsers ([[s2d]], [[s2f]]).
+@derive(Copy, Eq, Hash, Show)
+pub enum ParseError {
+    /// Input slice is empty.
+    InputTooShort
+    /// Input contains more significant mantissa digits (`> 17` for `f64`,
+    /// `> 9` for `f32`) or exponent digits (`> 4`) than Ryū's bounded parser
+    /// accepts.
+    InputTooLong
+    /// Input contains invalid syntax or trailing unexpected characters.
+    MalformedInput
+}
+
+/// Human-readable description of a [[ParseError]].
+pub fn ParseError.to_str(err: ParseError) -> str {
+    match err {
+        .InputTooShort => "input too short",
+        .InputTooLong => "input too long",
+        .MalformedInput => "malformed input",
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Floating Decimal Representations (`mantissa * 10^exponent`)
+// ---------------------------------------------------------------------------
+
+/// Exact shortest decimal representation `mantissa * 10^exponent` of a
+/// non-zero finite IEEE-754 `f64`.
+@derive(Copy, Eq, Hash, Show)
+pub struct FloatingDecimal64 {
+    pub mantissa: u64
+    pub exponent: i32
+}
+
+/// Exact shortest decimal representation `mantissa * 10^exponent` of a
+/// non-zero finite IEEE-754 `f32`.
+@derive(Copy, Eq, Hash, Show)
+pub struct FloatingDecimal32 {
+    pub mantissa: u32
+    pub exponent: i32
+}
+
+// ---------------------------------------------------------------------------
+// Two-Digit ASCII Lookup Table (`00`..`99`, 200 bytes)
+// ---------------------------------------------------------------------------
+
+/// Packed table of all 100 two-digit ASCII decimal pairs `"00"`..`"99"`.
+pub const DIGIT_TABLE: [u8; 200] = b"00010203040506070809101112131415161718192021222324252627282930313233343536373839404142434445464748495051525354555657585960616263646566676869707172737475767778798081828384858687888990919293949596979899"
+
+// ---------------------------------------------------------------------------
+// Common Ryū Digit-Length & Logarithm Approximations
+// ---------------------------------------------------------------------------
+
+/// Return the number of decimal digits in `v` (`v < 1_000_000_000`, returns `1..=9`).
+@inline(always)
+pub fn decimal_length9(v: u32) -> u32 {
+    if v >= 100_000_000u32 {
+        9u32
+    } else if v >= 10_000_000u32 {
+        8u32
+    } else if v >= 1_000_000u32 {
+        7u32
+    } else if v >= 100_000u32 {
+        6u32
+    } else if v >= 10_000u32 {
+        5u32
+    } else if v >= 1_000u32 {
+        4u32
+    } else if v >= 100u32 {
+        3u32
+    } else if v >= 10u32 {
+        2u32
+    } else {
+        1u32
+    }
+}
+
+/// Return the number of decimal digits in `v` (`v < 10^17`, returns `1..=17`).
+/// Checks high-to-low because average round-trip `f64` output length is 16.38 digits.
+@inline(always)
+pub fn decimal_length17(v: u64) -> u32 {
+    if v >= 10_000_000_000_000_000u64 {
+        17u32
+    } else if v >= 1_000_000_000_000_000u64 {
+        16u32
+    } else if v >= 100_000_000_000_000u64 {
+        15u32
+    } else if v >= 10_000_000_000_000u64 {
+        14u32
+    } else if v >= 1_000_000_000_000u64 {
+        13u32
+    } else if v >= 100_000_000_000u64 {
+        12u32
+    } else if v >= 10_000_000_000u64 {
+        11u32
+    } else if v >= 1_000_000_000u64 {
+        10u32
+    } else if v >= 100_000_000u64 {
+        9u32
+    } else if v >= 10_000_000u64 {
+        8u32
+    } else if v >= 1_000_000u64 {
+        7u32
+    } else if v >= 100_000u64 {
+        6u32
+    } else if v >= 10_000u64 {
+        5u32
+    } else if v >= 1_000u64 {
+        4u32
+    } else if v >= 100u64 {
+        3u32
+    } else if v >= 10u64 {
+        2u32
+    } else {
+        1u32
+    }
+}
+
+/// Return `floor(log_2(5^e))` for `0 <= e <= 3528`.
+@inline(always)
+@overflow(wrap)
+pub fn log2_pow5(e: i32) -> i32 {
+    ((e.to_u32() * 1217359u32) >> 19u32).to_i32()
+}
+
+/// Return `e == 0 ? 1 : ceil(log_2(5^e))` for `0 <= e <= 3528`.
+@inline(always)
+@overflow(wrap)
+pub fn pow5bits(e: i32) -> i32 {
+    (((e.to_u32() * 1217359u32) >> 19u32) + 1u32).to_i32()
+}
+
+/// Alias for `log2_pow5(e) + 1` matching upstream `common::ceil_log2_pow5`.
+@inline(always)
+@overflow(wrap)
+pub fn ceil_log2_pow5(e: i32) -> i32 {
+    log2_pow5(e) + 1i32
+}
+
+/// Return `floor(log_10(2^e))` for `0 <= e <= 1650`.
+@inline(always)
+@overflow(wrap)
+pub fn log10_pow2(e: i32) -> u32 {
+    (e.to_u32() * 78913u32) >> 18u32
+}
+
+/// Return `floor(log_10(5^e))` for `0 <= e <= 2620`.
+@inline(always)
+@overflow(wrap)
+pub fn log10_pow5(e: i32) -> u32 {
+    (e.to_u32() * 732923u32) >> 20u32
+}

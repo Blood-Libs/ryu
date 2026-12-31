@@ -1,0 +1,316 @@
+/// Exact Ryū decimal-to-IEEE-754 parsers (`s2d` / `parse_f64` and `s2f` /
+/// `parse_f32`), matching upstream `ryu 1.0.23` (`src/s2d.rs`, `src/s2f.rs`,
+/// `src/parse.rs`) with zero heap allocations and `0 unsafe`.
+namespace ryu
+
+@inline(always)
+@overflow(wrap)
+priv fn floor_log2_u64(value: u64) -> u32 {
+    63u32 - std.u64.leading_zeros(value).to_u32()
+}
+
+@inline(always)
+@overflow(wrap)
+priv fn floor_log2_u32(value: u32) -> u32 {
+    31u32 - std.u32.leading_zeros(value)
+}
+
+/// Parse an ASCII decimal byte slice (up to 17 significant digits) into an exact
+/// IEEE-754 `f64` using Ryū's `s2d` algorithm (`ryu 1.0.23` `src/s2d.rs`).
+@overflow(wrap)
+pub fn s2d(buffer: [u8]) -> f64 fails { ParseError } {
+    let len: u64 = buffer.len()
+    if len == 0u64 {
+        fail .InputTooShort
+    }
+
+    let m10digits: i32 = 0i32
+    let e10digits: i32 = 0i32
+    let dot_index: u64 = len
+    let e_index: u64 = len
+    let m10: u64 = 0u64
+    let e10: i32 = 0i32
+    let signed_m: bool = false
+    let signed_e: bool = false
+
+    let i: u64 = 0u64
+    if buffer[0u64] == 0x2Du8 {
+        signed_m = true
+        i = 1u64
+    }
+
+    while i < len {
+        let c: u8 = buffer[i]
+        if c == 0x2Eu8 {
+            if dot_index != len {
+                fail .MalformedInput
+            }
+            dot_index = i
+            i += 1u64
+            continue
+        }
+        if c < 0x30u8 || c > 0x39u8 {
+            break
+        }
+        if m10digits >= 17i32 {
+            fail .InputTooLong
+        }
+        m10 = 10u64 * m10 + (c - 0x30u8).to_u64()
+        if m10 != 0u64 {
+            m10digits += 1i32
+        }
+        i += 1u64
+    }
+
+    if i < len && (buffer[i] == 0x65u8 || buffer[i] == 0x45u8) {
+        e_index = i
+        i += 1u64
+        if i < len {
+            if buffer[i] == 0x2Du8 {
+                signed_e = true
+                i += 1u64
+            } else if buffer[i] == 0x2Bu8 {
+                i += 1u64
+            }
+        }
+        while i < len {
+            let c: u8 = buffer[i]
+            if c < 0x30u8 || c > 0x39u8 {
+                fail .MalformedInput
+            }
+            if e10digits > 3i32 {
+                fail .InputTooLong
+            }
+            e10 = 10i32 * e10 + (c - 0x30u8).to_i32()
+            if e10 != 0i32 {
+                e10digits += 1i32
+            }
+            i += 1u64
+        }
+    }
+
+    if i < len {
+        fail .MalformedInput
+    }
+    if signed_e {
+        e10 = 0i32 - e10
+    }
+    if dot_index < e_index {
+        e10 -= (e_index - dot_index - 1u64).to_i32()
+    }
+    let sign_bit: u64 = if signed_m { 0x8000_0000_0000_0000u64 } else { 0u64 }
+    if m10 == 0u64 {
+        return std.f64.from_bits(sign_bit)
+    }
+
+    if m10digits + e10 <= -324i32 {
+        return std.f64.from_bits(sign_bit)
+    }
+    if m10digits + e10 >= 310i32 {
+        return std.f64.from_bits(sign_bit | 0x7FF0_0000_0000_0000u64)
+    }
+
+    let e2: i32 = 0i32
+    let m2: u64 = 0u64
+    let trailing_zeros: bool = false
+    if e10 >= 0i32 {
+        e2 = (floor_log2_u64(m10)
+            + e10.to_u32()
+            + log2_pow5(e10).to_u32()
+            - (DOUBLE_MANTISSA_BITS + 1u32))
+            .to_i32()
+        let j: i32 = e2 - e10 - ceil_log2_pow5(e10) + DOUBLE_POW5_BITCOUNT
+        m2 = mul_shift_64(m10, DOUBLE_POW5_SPLIT[e10.to_u64()], j.to_u32())
+        trailing_zeros = e2 < e10
+            || (e2 - e10 < 64i32 && multiple_of_power_of_2(m10, (e2 - e10).to_u32()))
+    } else {
+        let neg_e10: i32 = 0i32 - e10
+        e2 = (floor_log2_u64(m10)
+            + e10.to_u32()
+            - ceil_log2_pow5(neg_e10).to_u32()
+            - (DOUBLE_MANTISSA_BITS + 1u32))
+            .to_i32()
+        let j: i32 = e2 - e10 + ceil_log2_pow5(neg_e10) - 1i32 + DOUBLE_POW5_INV_BITCOUNT
+        m2 = mul_shift_64(m10, DOUBLE_POW5_INV_SPLIT[neg_e10.to_u64()], j.to_u32())
+        trailing_zeros = multiple_of_power_of_5(m10, neg_e10.to_u32())
+    }
+
+    let raw_e2: i32 = e2 + DOUBLE_BIAS + floor_log2_u64(m2).to_i32()
+    let ieee_e2: u32 = if raw_e2 > 0i32 { raw_e2.to_u32() } else { 0u32 }
+
+    if ieee_e2 > 0x7FEu32 {
+        return std.f64.from_bits(sign_bit | 0x7FF0_0000_0000_0000u64)
+    }
+
+    let base_e: i32 = if ieee_e2 == 0u32 { 1i32 } else { ieee_e2.to_i32() }
+    let shift: u64 = (base_e - e2 - DOUBLE_BIAS - DOUBLE_MANTISSA_BITS.to_i32()).to_u64()
+
+    trailing_zeros = trailing_zeros && ((m2 & ((1u64 << (shift - 1u64)) - 1u64)) == 0u64)
+    let last_removed_bit: u64 = (m2 >> (shift - 1u64)) & 1u64
+    let round_up: bool = last_removed_bit != 0u64 && (!trailing_zeros || ((m2 >> shift) & 1u64) != 0u64)
+
+    let ieee_m2: u64 = (m2 >> shift) + (if round_up { 1u64 } else { 0u64 })
+    ieee_m2 = ieee_m2 & 0x000F_FFFF_FFFF_FFFFu64
+    if ieee_m2 == 0u64 && round_up {
+        ieee_e2 += 1u32
+    }
+    let ieee: u64 = sign_bit | (ieee_e2.to_u64() << 52u64) | ieee_m2
+    std.f64.from_bits(ieee)
+}
+
+/// Parse an ASCII decimal `str` into an exact IEEE-754 `f64` via [[s2d]].
+@inline(always)
+pub fn parse_f64(s: str) -> f64 fails { ParseError } {
+    s2d(s)?
+}
+
+/// Parse an ASCII decimal byte slice (up to 9 significant digits) into an exact
+/// IEEE-754 `f32` using Ryū's `s2f` algorithm (`ryu 1.0.23` `src/s2f.rs`).
+@overflow(wrap)
+pub fn s2f(buffer: [u8]) -> f32 fails { ParseError } {
+    let len: u64 = buffer.len()
+    if len == 0u64 {
+        fail .InputTooShort
+    }
+
+    let m10digits: i32 = 0i32
+    let e10digits: i32 = 0i32
+    let dot_index: u64 = len
+    let e_index: u64 = len
+    let m10: u32 = 0u32
+    let e10: i32 = 0i32
+    let signed_m: bool = false
+    let signed_e: bool = false
+
+    let i: u64 = 0u64
+    if buffer[0u64] == 0x2Du8 {
+        signed_m = true
+        i = 1u64
+    }
+
+    while i < len {
+        let c: u8 = buffer[i]
+        if c == 0x2Eu8 {
+            if dot_index != len {
+                fail .MalformedInput
+            }
+            dot_index = i
+            i += 1u64
+            continue
+        }
+        if c < 0x30u8 || c > 0x39u8 {
+            break
+        }
+        if m10digits >= 9i32 {
+            fail .InputTooLong
+        }
+        m10 = 10u32 * m10 + (c - 0x30u8).to_u32()
+        if m10 != 0u32 {
+            m10digits += 1i32
+        }
+        i += 1u64
+    }
+
+    if i < len && (buffer[i] == 0x65u8 || buffer[i] == 0x45u8) {
+        e_index = i
+        i += 1u64
+        if i < len {
+            if buffer[i] == 0x2Du8 {
+                signed_e = true
+                i += 1u64
+            } else if buffer[i] == 0x2Bu8 {
+                i += 1u64
+            }
+        }
+        while i < len {
+            let c: u8 = buffer[i]
+            if c < 0x30u8 || c > 0x39u8 {
+                fail .MalformedInput
+            }
+            if e10digits > 3i32 {
+                fail .InputTooLong
+            }
+            e10 = 10i32 * e10 + (c - 0x30u8).to_i32()
+            if e10 != 0i32 {
+                e10digits += 1i32
+            }
+            i += 1u64
+        }
+    }
+
+    if i < len {
+        fail .MalformedInput
+    }
+    if signed_e {
+        e10 = 0i32 - e10
+    }
+    if dot_index < e_index {
+        e10 -= (e_index - dot_index - 1u64).to_i32()
+    }
+    let sign_bit: u32 = if signed_m { 0x8000_0000u32 } else { 0u32 }
+    if m10 == 0u32 {
+        return std.f32.from_bits(sign_bit)
+    }
+
+    if m10digits + e10 <= -46i32 {
+        return std.f32.from_bits(sign_bit)
+    }
+    if m10digits + e10 >= 40i32 {
+        return std.f32.from_bits(sign_bit | 0x7F80_0000u32)
+    }
+
+    let e2: i32 = 0i32
+    let m2: u32 = 0u32
+    let trailing_zeros: bool = false
+    if e10 >= 0i32 {
+        e2 = (floor_log2_u32(m10)
+            + e10.to_u32()
+            + log2_pow5(e10).to_u32()
+            - (FLOAT_MANTISSA_BITS + 1u32))
+            .to_i32()
+        let j: i32 = e2 - e10 - ceil_log2_pow5(e10) + FLOAT_POW5_BITCOUNT
+        m2 = mul_pow5_div_pow2(m10, e10.to_u32(), j)
+        trailing_zeros = e2 < e10
+            || (e2 - e10 < 32i32 && multiple_of_power_of_2_32(m10, (e2 - e10).to_u32()))
+    } else {
+        let neg_e10: i32 = 0i32 - e10
+        e2 = (floor_log2_u32(m10)
+            + e10.to_u32()
+            - ceil_log2_pow5(neg_e10).to_u32()
+            - (FLOAT_MANTISSA_BITS + 1u32))
+            .to_i32()
+        let j: i32 = e2 - e10 + ceil_log2_pow5(neg_e10) - 1i32 + FLOAT_POW5_INV_BITCOUNT
+        m2 = mul_pow5_inv_div_pow2(m10, neg_e10.to_u32(), j)
+        trailing_zeros = (e2 < e10
+            || (e2 - e10 < 32i32 && multiple_of_power_of_2_32(m10, (e2 - e10).to_u32())))
+            && multiple_of_power_of_5_32(m10, neg_e10.to_u32())
+    }
+
+    let raw_e2: i32 = e2 + FLOAT_BIAS + floor_log2_u32(m2).to_i32()
+    let ieee_e2: u32 = if raw_e2 > 0i32 { raw_e2.to_u32() } else { 0u32 }
+
+    if ieee_e2 > 0xFEu32 {
+        return std.f32.from_bits(sign_bit | 0x7F80_0000u32)
+    }
+
+    let base_e: i32 = if ieee_e2 == 0u32 { 1i32 } else { ieee_e2.to_i32() }
+    let shift: u32 = (base_e - e2 - FLOAT_BIAS - FLOAT_MANTISSA_BITS.to_i32()).to_u32()
+
+    trailing_zeros = trailing_zeros && ((m2 & ((1u32 << (shift - 1u32)) - 1u32)) == 0u32)
+    let last_removed_bit: u32 = (m2 >> (shift - 1u32)) & 1u32
+    let round_up: bool = last_removed_bit != 0u32 && (!trailing_zeros || ((m2 >> shift) & 1u32) != 0u32)
+
+    let ieee_m2: u32 = (m2 >> shift) + (if round_up { 1u32 } else { 0u32 })
+    ieee_m2 = ieee_m2 & 0x007F_FFFFu32
+    if ieee_m2 == 0u32 && round_up {
+        ieee_e2 += 1u32
+    }
+    let ieee: u32 = sign_bit | (ieee_e2 << 23u32) | ieee_m2
+    std.f32.from_bits(ieee)
+}
+
+/// Parse an ASCII decimal `str` into an exact IEEE-754 `f32` via [[s2f]].
+@inline(always)
+pub fn parse_f32(s: str) -> f32 fails { ParseError } {
+    s2f(s)?
+}

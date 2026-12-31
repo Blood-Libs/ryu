@@ -1,0 +1,12 @@
+/// Pure Blood Ulf Adams Ryū shortest exact round-trip IEEE-754 `f64` & `f32`
+/// decimal float-to-string formatter (and exact `s2d` / `s2f` decimal-to-float
+/// parser) with 100% character-for-character semantic parity against
+/// `ryu 1.0.23`.
+/// Zero capabilities (`caps: []`), zero `unsafe`, zero external dependencies,
+/// freestanding `wasm32-unknown-unknown` compatible.
+Package {
+    name: "ryu"
+    version: "0.1.0"
+    src: "."
+    caps: []
+}

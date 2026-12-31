@@ -1,0 +1,272 @@
+/// Core IEEE-754 binary32 (`f32`) Ryū conversion (`f2d`) and 32/64-bit
+/// arithmetic intrinsics (`pow5factor_32`, `multiple_of_power_of_5_32`,
+/// `multiple_of_power_of_2_32`, `mul_pow5_inv_div_pow2`, `mul_pow5_div_pow2`).
+///
+/// Uses the compact L1-friendly [[FLOAT_POW5_INV_SPLIT]] / [[FLOAT_POW5_SPLIT]]
+/// tables and a 2-multiply `(vr, vp, vm)` helper bit-identical to `ryu 1.0.23`
+/// across all `f32` bit patterns.
+namespace ryu
+
+// ---------------------------------------------------------------------------
+// 32-Bit Ryū Intrinsics
+// ---------------------------------------------------------------------------
+
+/// Return the highest `k` such that `5^k` divides `value` (`value != 0`).
+@inline(always)
+@overflow(wrap)
+pub fn pow5factor_32(value_in: u32) -> u32 {
+    let value: u32 = value_in
+    let count: u32 = 0u32
+    while true {
+        let q: u32 = value / 5u32
+        let r: u32 = value - q * 5u32
+        if r != 0u32 {
+            break
+        }
+        value = q
+        count += 1u32
+    }
+    count
+}
+
+/// Return `true` iff `value` is divisible by `5^p` (`value != 0`).
+@inline(always)
+pub fn multiple_of_power_of_5_32(value: u32, p: u32) -> bool {
+    pow5factor_32(value) >= p
+}
+
+/// Return `true` iff `value` is divisible by `2^p` (`value != 0`, `p < 32`).
+@inline(always)
+@overflow(wrap)
+pub fn multiple_of_power_of_2_32(value: u32, p: u32) -> bool {
+    (value & ((1u32 << p) - 1u32)) == 0u32
+}
+
+/// Compute `(m * factor) >> shift` where `shift > 32` using split 32-bit
+/// `u64` multiplications (avoids 128-bit emulation on both x86_64 and WASM32).
+@inline(always)
+@overflow(wrap)
+pub fn mul_shift_32(m: u32, factor: u64, shift: i32) -> u32 {
+    let factor_lo: u64 = factor & 0xFFFF_FFFFu64
+    let factor_hi: u64 = factor >> 32u64
+    let m64: u64 = m.to_u64()
+    let bits0: u64 = m64 * factor_lo
+    let bits1: u64 = m64 * factor_hi
+    let sum: u64 = (bits0 >> 32u64) + bits1
+    (sum >> (shift - 32i32).to_u64()).to_u32()
+}
+
+/// Compute `mul_shift_32(m, FLOAT_POW5_INV_SPLIT[q], j)`.
+@inline(always)
+@overflow(wrap)
+pub fn mul_pow5_inv_div_pow2(m: u32, q: u32, j: i32) -> u32 {
+    mul_shift_32(m, FLOAT_POW5_INV_SPLIT[q.to_u64()], j)
+}
+
+/// Compute `mul_shift_32(m, FLOAT_POW5_SPLIT[i], j)`.
+@inline(always)
+@overflow(wrap)
+pub fn mul_pow5_div_pow2(m: u32, i: u32, j: i32) -> u32 {
+    mul_shift_32(m, FLOAT_POW5_SPLIT[i.to_u64()], j)
+}
+
+/// Result triple `(vr, vp, vm)` returned by [[mul_shift_all_32]].
+@derive(Copy, Eq)
+priv struct ShiftAll32 {
+    vr: u32
+    vp: u32
+    vm: u32
+}
+
+/// Compute `(mul_shift_32(4*m2, factor, shift), mul_shift_32(4*m2+2, factor, shift),
+/// mul_shift_32(4*m2-1-mm_shift, factor, shift))` using only TWO `u64`
+/// multiplications (`mv * factor_lo` and `mv * factor_hi`) instead of six
+/// (`m2 >= 1`, `mm_shift in {0, 1}`, `shift > 32`).
+@inline(always)
+@overflow(wrap)
+priv fn mul_shift_all_32(mv: u64, factor: u64, shift: i32, mm_shift: u64) -> ShiftAll32 {
+    let fl: u64 = factor & 0xFFFF_FFFFu64
+    let fh: u64 = factor >> 32u64
+    let b0: u64 = mv * fl
+    let b1: u64 = mv * fh
+    let s: u64 = (shift - 32i32).to_u64()
+
+    let vr: u32 = (((b0 >> 32u64) + b1) >> s).to_u32()
+    let vp: u32 = ((((b0 + (fl << 1u64)) >> 32u64) + (b1 + (fh << 1u64))) >> s).to_u32()
+    let vm: u32 = ((((b0 - (fl << mm_shift)) >> 32u64) + (b1 - (fh << mm_shift))) >> s).to_u32()
+    ShiftAll32 { vr: vr, vp: vp, vm: vm }
+}
+
+// ---------------------------------------------------------------------------
+// Ryū `f2d` (IEEE-754 binary32 -> Shortest Decimal Mantissa + Exponent)
+// ---------------------------------------------------------------------------
+
+/// Convert the raw IEEE-754 binary32 mantissa (`23` bits) and biased exponent
+/// (`8` bits, not both zero) to the shortest exact decimal representation
+/// `mantissa * 10^exponent` that rounds back to the original `f32` under
+/// IEEE-754 round-to-nearest-even.
+@inline
+@overflow(wrap)
+pub fn f2d(ieee_mantissa: u32, ieee_exponent: u32) -> FloatingDecimal32 {
+    let e2: i32 = 0i32
+    let m2: u32 = 0u32
+    if ieee_exponent == 0u32 {
+        // Subnormal: subtract 2 so bounds computation has 2 additional bits.
+        e2 = 1i32 - FLOAT_BIAS - FLOAT_MANTISSA_BITS.to_i32() - 2i32
+        m2 = ieee_mantissa
+    } else {
+        e2 = ieee_exponent.to_i32() - FLOAT_BIAS - FLOAT_MANTISSA_BITS.to_i32() - 2i32
+        m2 = (1u32 << 23u32) | ieee_mantissa
+    }
+    let even: bool = (m2 & 1u32) == 0u32
+    let accept_bounds: bool = even
+
+    // Step 2: Determine the interval of valid decimal representations.
+    let mv: u32 = m2 << 2u32
+    let mp: u32 = mv + 2u32
+    let mm_shift: u32 = if ieee_mantissa != 0u32 || ieee_exponent <= 1u32 { 1u32 } else { 0u32 }
+    let mm: u32 = mv - 1u32 - mm_shift
+
+    // Step 3: Convert to a decimal power base using 64-bit arithmetic.
+    let vr: u32 = 0u32
+    let vp: u32 = 0u32
+    let vm: u32 = 0u32
+    let e10: i32 = 0i32
+    let vm_is_trailing_zeros: bool = false
+    let vr_is_trailing_zeros: bool = false
+    let last_removed_digit: u8 = 0u8
+
+    if e2 >= 0i32 {
+        let q: u32 = log10_pow2(e2)
+        e10 = q.to_i32()
+        let k: i32 = FLOAT_POW5_INV_BITCOUNT + pow5bits(q.to_i32()) - 1i32
+        let i: i32 = (0i32 - e2) + q.to_i32() + k
+        let res: ShiftAll32 = mul_shift_all_32(
+            mv.to_u64(),
+            FLOAT_POW5_INV_SPLIT[q.to_u64()],
+            i,
+            mm_shift.to_u64(),
+        )
+        vr = res.vr
+        vp = res.vp
+        vm = res.vm
+        if q != 0u32 && (vp - 1u32) / 10u32 <= vm / 10u32 {
+            // Need one removed digit even if the loop below executes 0 iterations.
+            let l: i32 = FLOAT_POW5_INV_BITCOUNT + pow5bits(q.to_i32() - 1i32) - 1i32
+            let d: u32 = mul_pow5_inv_div_pow2(mv, q - 1u32, (0i32 - e2) + q.to_i32() - 1i32 + l)
+            last_removed_digit = (d - (d / 10u32) * 10u32).to_u8()
+        }
+        if q <= 9u32 {
+            if mv % 5u32 == 0u32 {
+                vr_is_trailing_zeros = multiple_of_power_of_5_32(mv, q)
+            } else if accept_bounds {
+                vm_is_trailing_zeros = multiple_of_power_of_5_32(mm, q)
+            } else if multiple_of_power_of_5_32(mp, q) {
+                vp -= 1u32
+            }
+        }
+    } else {
+        let neg_e2: i32 = 0i32 - e2
+        let q: u32 = log10_pow5(neg_e2)
+        e10 = q.to_i32() + e2
+        let i: i32 = neg_e2 - q.to_i32()
+        let k: i32 = pow5bits(i) - FLOAT_POW5_BITCOUNT
+        let j: i32 = q.to_i32() - k
+        let res: ShiftAll32 = mul_shift_all_32(
+            mv.to_u64(),
+            FLOAT_POW5_SPLIT[i.to_u64()],
+            j,
+            mm_shift.to_u64(),
+        )
+        vr = res.vr
+        vp = res.vp
+        vm = res.vm
+        if q != 0u32 && (vp - 1u32) / 10u32 <= vm / 10u32 {
+            let j2: i32 = q.to_i32() - 1i32 - (pow5bits(i + 1i32) - FLOAT_POW5_BITCOUNT)
+            let d: u32 = mul_pow5_div_pow2(mv, (i + 1i32).to_u32(), j2)
+            last_removed_digit = (d - (d / 10u32) * 10u32).to_u8()
+        }
+        if q <= 1u32 {
+            vr_is_trailing_zeros = true
+            if accept_bounds {
+                vm_is_trailing_zeros = mm_shift == 1u32
+            } else {
+                vp -= 1u32
+            }
+        } else if q < 31u32 {
+            vr_is_trailing_zeros = multiple_of_power_of_2_32(mv, q - 1u32)
+        }
+    }
+
+    // Step 4: Find the shortest decimal representation in the interval.
+    let removed: i32 = 0i32
+    let output: u32 = 0u32
+
+    if vm_is_trailing_zeros || vr_is_trailing_zeros {
+        // General case (~4.0%).
+        while true {
+            let vp_div10: u32 = vp / 10u32
+            let vm_div10: u32 = vm / 10u32
+            if vp_div10 <= vm_div10 {
+                break
+            }
+            let vm_mod10: u32 = vm - vm_div10 * 10u32
+            let vr_div10: u32 = vr / 10u32
+            let vr_mod10: u32 = vr - vr_div10 * 10u32
+            vm_is_trailing_zeros = vm_is_trailing_zeros && (vm_mod10 == 0u32)
+            vr_is_trailing_zeros = vr_is_trailing_zeros && (last_removed_digit == 0u8)
+            last_removed_digit = vr_mod10.to_u8()
+            vr = vr_div10
+            vp = vp_div10
+            vm = vm_div10
+            removed += 1i32
+        }
+        if vm_is_trailing_zeros {
+            while true {
+                let vm_div10: u32 = vm / 10u32
+                if vm - vm_div10 * 10u32 != 0u32 {
+                    break
+                }
+                let vr_div10: u32 = vr / 10u32
+                let vr_mod10: u32 = vr - vr_div10 * 10u32
+                vr_is_trailing_zeros = vr_is_trailing_zeros && (last_removed_digit == 0u8)
+                last_removed_digit = vr_mod10.to_u8()
+                vr = vr_div10
+                vm = vm_div10
+                removed += 1i32
+            }
+        }
+        if vr_is_trailing_zeros && last_removed_digit == 5u8 && (vr & 1u32) == 0u32 {
+            // Round even if the exact number is .....50..0.
+            last_removed_digit = 4u8
+        }
+        let inc: u32 = if (vr == vm && (!accept_bounds || !vm_is_trailing_zeros)) || last_removed_digit >= 5u8 {
+            1u32
+        } else {
+            0u32
+        }
+        output = vr + inc
+    } else {
+        // Common fast path (~96.0%).
+        while true {
+            let vp_div10: u32 = vp / 10u32
+            let vm_div10: u32 = vm / 10u32
+            if vp_div10 <= vm_div10 {
+                break
+            }
+            let vr_div10: u32 = vr / 10u32
+            last_removed_digit = (vr - vr_div10 * 10u32).to_u8()
+            vr = vr_div10
+            vp = vp_div10
+            vm = vm_div10
+            removed += 1i32
+        }
+        let inc: u32 = if vr == vm || last_removed_digit >= 5u8 { 1u32 } else { 0u32 }
+        output = vr + inc
+    }
+
+    FloatingDecimal32 {
+        mantissa: output,
+        exponent: e10 + removed,
+    }
+}
