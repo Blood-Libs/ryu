@@ -1,0 +1,27 @@
+# ryu (Blood-Libs)
+
+> Pure-Blood (caps: [], 0 unsafe, freestanding wasm32) zero-dep Ulf Adams Ryū shortest exact round-trip IEEE-754 f64/f32 formatter: 2-multiply wide boundary evaluators, packed DIGIT_TABLE, 24B stack Buffer, @budget(max_heap_allocs: 0) & ryu 1.0.23 parity
+
+- Version: v0.1.0
+- Package name: ryu
+- Install: `blood pkg add github:Blood-Libs/ryu@v0.1.0`
+- License: Apache-2.0
+- Purity: caps: [], 0 unsafe, freestanding wasm32-unknown-unknown
+- Category: Math, DSP & Stats
+- Repository: https://github.com/Blood-Libs/ryu
+- Docs: https://blood-libs.github.io/ryu/
+- Benchmarks: https://blood-libs.github.io/benchmarks/
+
+## Benchmark Summary (vs Rust 1.101, Ryzen 9 9950X3D)
+- Native x86_64: Blood 0.651 ms vs Rust 0.686 ms (1.05x Rust/Blood)
+- WASM32: Blood 0.837 ms vs Rust 1.008 ms
+- Native ELF: Blood 166.0 KiB vs Rust 316.2 KiB (-48%)
+- Peak RSS: Blood 1856 KiB vs Rust 1972 KiB (-6%)
+
+## Modules (6 source files, 4062 LOC, 46 pub fn)
+- `common.blood` (229 LOC, 7 pub fn, 18 pub types)
+- `d2s.blood` (311 LOC, 8 pub fn, 0 pub types)
+- `f2s.blood` (272 LOC, 7 pub fn, 0 pub types)
+- `parse.blood` (316 LOC, 4 pub fn, 0 pub types)
+- `pretty.blood` (762 LOC, 18 pub fn, 1 pub types)
+- `tables.blood` (957 LOC, 2 pub fn, 13 pub types)
