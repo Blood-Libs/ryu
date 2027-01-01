@@ -1,8 +1,18 @@
 # `ryu` — Pure Blood Ulf Adams Ryū Shortest Exact IEEE-754 Float Formatter
 
-<!-- blood-libs:install:start -->
-> **Install (Blood `v0.0.26`):** `blood pkg add github:Blood-Libs/ryu@v0.1.0` · Pure Blood (`caps: []`, `0 unsafe`, native + freestanding `wasm32-unknown-unknown`).
-<!-- blood-libs:install:end -->
+<!-- blood-libs:header:start -->
+<p align="left"><a href="https://github.com/Blood-Libs/ryu/actions/workflows/ci.yml"><img src="https://github.com/Blood-Libs/ryu/actions/workflows/ci.yml/badge.svg" alt="CI"></a> <img src="https://raw.githubusercontent.com/Blood-Libs/.github/main/assets/badges/blood-v0026.svg" alt="Blood v0.0.26"> <img src="https://raw.githubusercontent.com/Blood-Libs/.github/main/assets/badges/caps-empty.svg" alt="caps: []"> <img src="https://raw.githubusercontent.com/Blood-Libs/.github/main/assets/badges/unsafe-zero.svg" alt="0 unsafe"> <img src="https://raw.githubusercontent.com/Blood-Libs/.github/main/assets/badges/wasm-freestanding.svg" alt="wasm32 0 imports"> <img src="https://raw.githubusercontent.com/Blood-Libs/.github/main/assets/badges/license-apache2.svg" alt="Apache-2.0"></p>
+
+> **Install (`Blood v0.0.26`):** `blood pkg add github:Blood-Libs/ryu@v0.1.0`
+> **Docs & Benchmarks:** [blood-libs.github.io/ryu/](https://blood-libs.github.io/ryu/) · **Catalog:** [Blood-Libs Catalog](https://github.com/Blood-Libs/.github/blob/main/CATALOG.md) · **All 340 benchmarks:** [Blood-Libs/benchmarks](https://github.com/Blood-Libs/benchmarks) · **Category:** Core, Math & Systems
+
+| Target | Blood `v0.0.26` | Rust `1.101` | Delta |
+|---|---:|---:|---|
+| Native x86_64 | 0.651 ms | 0.686 ms | **Blood 1.05× faster** |
+| WASM32 `Oz` gz | 16.0 KiB | 20.4 KiB | -21% |
+| Native ELF / RSS | 166.0 KiB / 1856 KiB | 316.2 KiB / 1972 KiB | -48% ELF |
+| LLVM Tests | 40/40 passed (0.68s) | N/A | `0 failed` |
+<!-- blood-libs:header:end -->
 
 Zero-allocation **Ulf Adams Ryū** shortest exact round-trip IEEE-754 `f64` &
 `f32` decimal float-to-string formatter (plus Ryū `s2d` / `s2f` decimal-to-float
